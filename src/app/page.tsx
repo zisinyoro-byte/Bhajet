@@ -668,8 +668,9 @@ export default function BudgetApp() {
       // Even if the request fails, clear local state below.
     }
     await clearAllOfflineData().catch(() => undefined);
-    queryClient.clear();
-    queryClient.invalidateQueries({ queryKey: ['me'] });
+    // Refetch everything without a session: /api/auth/me turns null (shows
+    // the sign-in screen) and the other queries drop their stale data.
+    queryClient.invalidateQueries();
     showToast('Logged out successfully');
   }, [queryClient, showToast]);
 
@@ -989,9 +990,12 @@ export default function BudgetApp() {
   if (!me) {
     return (
       <AuthGate
-        onAuthed={() => {
-          queryClient.clear();
-          queryClient.invalidateQueries({ queryKey: ['me'] });
+        onAuthed={(session) => {
+          // Write the fresh session into the cache first so the gate switches
+          // to the app immediately, then refresh every query (they were
+          // fetched while signed out and hold 401 error states).
+          queryClient.setQueryData(['me'], session);
+          queryClient.invalidateQueries();
         }}
       />
     );

@@ -2,8 +2,21 @@
 
 import { useState } from 'react';
 
+// Session payload returned by /api/auth/register and /api/auth/login.
+interface AuthSession {
+  user: { id: string; email: string; name: string };
+  activeLedgerId: string;
+  ledgers: {
+    id: string;
+    name: string;
+    type: string;
+    role: string;
+    inviteCode: string | null;
+  }[];
+}
+
 interface AuthGateProps {
-  onAuthed: () => void;
+  onAuthed: (session: AuthSession) => void;
 }
 
 /**
@@ -29,12 +42,14 @@ export function AuthGate({ onAuthed }: AuthGateProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(mode === 'register' ? { email, password, name } : { email, password }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as AuthSession & { error?: string };
       if (!res.ok) {
         setError(data.error || 'Something went wrong. Please try again.');
         return;
       }
-      onAuthed();
+      // Hand the fresh session straight to the app: writing it into the query
+      // cache makes the switch immediate, without waiting for a refetch.
+      onAuthed(data);
     } catch {
       setError('Network error. Please check your connection.');
     } finally {
