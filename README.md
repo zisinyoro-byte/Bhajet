@@ -32,9 +32,12 @@ A beautiful, full-featured Progressive Web App for personal budget tracking buil
 - Period filters: All Time, This Month, Last 3 Months
 - Visual bar charts
 
-### 🔒 Security
-- 4-digit PIN protection
-- Secure data storage
+### 🔒 Security & Multi-User
+- Email + password accounts (bcrypt hashes, httpOnly session cookie, JWT)
+- Every API route is session-guarded and scoped to your ledger
+- Private per-user ledgers by default
+- Optional shared **household ledgers**: create one from the header menu, share the invite code, and others join with it
+- Switch between personal and household ledgers at any time
 
 ### 🌙 User Experience
 - Dark mode support
@@ -42,6 +45,29 @@ A beautiful, full-featured Progressive Web App for personal budget tracking buil
 - PWA - Install on mobile/desktop
 - Offline support with service worker
 - Backup/restore data as JSON
+
+---
+
+## 👥 Multi-User Upgrade (existing deployments)
+
+When this version deploys against an existing single-user database, it
+**upgrades the database automatically on the first API request** — no manual
+migration step:
+
+1. `User`, `Ledger` and `LedgerMember` tables are created and ownership
+   columns are added to every existing table.
+2. All existing rows (transactions, budgets, goals, loans, settings, ...) are
+   assigned to an internal *legacy owner* account, so nothing is lost.
+3. **The first account you register takes over the legacy account** and
+   inherits all existing data. Register with any email and password after
+   deploying — you will see your previous data.
+4. The old 4-digit PIN lock is replaced by real accounts.
+
+To share a household budget: create a household ledger from the header menu,
+copy the invite code, and let other registered users join with it.
+
+Optional environment variable: `AUTH_SECRET` (any long random string). If not
+set, a stable secret is derived from `DATABASE_URL`.
 
 ---
 
@@ -118,6 +144,8 @@ bun run dev
 |----------|----------|-------------|
 | `DATABASE_URL` | ✅ Yes | Neon pooled connection string |
 | `DIRECT_DATABASE_URL` | ✅ Yes | Neon direct connection string |
+| `AUTH_SECRET` | ⬜ Optional | Session signing secret (auto-derived if unset) |
+| `RESEND_API_KEY` | ⬜ Optional | Email report sending |
 
 ### Example .env
 

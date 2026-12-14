@@ -1,39 +1,44 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
+import { ensureDb } from '@/lib/migrate';
 
-export async function GET() {
+// Authenticated diagnostics + seeding for the signed-in user.
+// The old version leaked table counts publicly; everything here is now scoped
+// to the caller's own data.
+
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
-    // Check environment variables (without exposing secrets)
     const hasDbUrl = !!process.env.DATABASE_URL;
     const hasDirectUrl = !!process.env.DIRECT_DATABASE_URL;
 
-    // Try to connect and query
     try {
-      const settingsCount = await db.settings.count();
-      const categoryCount = await db.category.count();
-      const transactionCount = await db.transaction.count();
+      const [settingsCount, categoryCount, transactionCount] = await Promise.all([
+        db.settings.count({ where: { userId: auth.uid } }),
+        db.category.count({ where: { ledgerId: auth.lid } }),
+        db.transaction.count({ where: { ledgerId: auth.lid } }),
+      ]);
 
       return NextResponse.json({
         status: 'connected',
         message: 'Database connected successfully!',
-        tables: {
+        yourData: {
           settings: settingsCount,
           categories: categoryCount,
           transactions: transactionCount,
         },
         envCheck: {
-          DATABASE_URL: hasDbUrl ? '✅ Set' : '❌ NOT SET',
-          DIRECT_DATABASE_URL: hasDirectUrl ? '✅ Set' : '❌ NOT SET',
+          DATABASE_URL: hasDbUrl ? 'Set' : 'NOT SET',
+          DIRECT_DATABASE_URL: hasDirectUrl ? 'Set' : 'NOT SET',
         },
       });
     } catch (dbError) {
       return NextResponse.json({
         status: 'connection_failed',
         message: dbError instanceof Error ? dbError.message : 'Database query failed',
-        envCheck: {
-          DATABASE_URL: hasDbUrl ? '✅ Set' : '❌ NOT SET',
-          DIRECT_DATABASE_URL: hasDirectUrl ? '✅ Set' : '❌ NOT SET',
-        },
         hint: 'Database tables may not exist. Run db:push or call POST /api/setup',
       }, { status: 500 });
     }
@@ -45,21 +50,27 @@ export async function GET() {
   }
 }
 
-export async function POST() {
+export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
-    // Create default settings if not exists
-    let settings = await db.settings.findFirst();
+    await ensureDb();
+
+    // Ensure settings exist for this user
+    let settings = await db.settings.findFirst({ where: { userId: auth.uid } });
     if (!settings) {
       settings = await db.settings.create({
         data: {
+          userId: auth.uid,
           currency: 'USD',
           theme: 'light',
         },
       });
     }
 
-    // Create default categories if not exist
-    const existingCategories = await db.category.count();
+    // Seed default categories for the active ledger if it has none
+    const existingCategories = await db.category.count({ where: { ledgerId: auth.lid } });
     let categoriesCreated = 0;
 
     if (existingCategories === 0) {
@@ -79,7 +90,7 @@ export async function POST() {
       ];
 
       for (const cat of defaultCategories) {
-        await db.category.create({ data: cat });
+        await db.category.create({ data: { ...cat, ledgerId: auth.lid } });
         categoriesCreated++;
       }
     }
@@ -87,7 +98,6 @@ export async function POST() {
     return NextResponse.json({
       status: 'success',
       message: 'Database initialized successfully!',
-      settings,
       categoriesCreated,
     });
   } catch (error) {

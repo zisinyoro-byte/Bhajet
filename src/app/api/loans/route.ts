@@ -1,14 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
+import { Prisma } from '@prisma/client';
 
-// GET all loans
+// GET all loans for the active ledger
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const status = searchParams.get('status');
-    
-    const where = status ? { status } : {};
-    
+
+    const where: Prisma.LoanWhereInput = { ledgerId: auth.lid };
+    if (status) {
+      where.status = status;
+    }
+
     const loans = await db.loan.findMany({
       where,
       include: {
@@ -40,6 +48,9 @@ export async function GET(request: NextRequest) {
 
 // POST - Create new loan
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { borrowerName, amount, dateLoaned, dueDate, note } = body;
@@ -50,6 +61,7 @@ export async function POST(request: NextRequest) {
 
     const loan = await db.loan.create({
       data: {
+        ledgerId: auth.lid,
         borrowerName,
         amount: parseFloat(amount),
         remainingAmount: parseFloat(amount),
@@ -69,6 +81,9 @@ export async function POST(request: NextRequest) {
 
 // PUT - Update loan (add repayment or update status)
 export async function PUT(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { action, id, repaymentAmount, repaymentDate, repaymentNote, status, note } = body;
@@ -77,8 +92,8 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Loan ID required' }, { status: 400 });
     }
 
-    const loan = await db.loan.findUnique({ 
-      where: { id },
+    const loan = await db.loan.findFirst({
+      where: { id, ledgerId: auth.lid },
       include: { repayments: true }
     });
 
@@ -99,7 +114,7 @@ export async function PUT(request: NextRequest) {
       // Create repayment record
       await db.loanRepayment.create({
         data: {
-          loanId: id,
+          loanId: loan.id,
           amount,
           date: repaymentDate || new Date().toISOString().split('T')[0],
           note: repaymentNote || null,
@@ -108,7 +123,7 @@ export async function PUT(request: NextRequest) {
 
       // Update loan
       const updatedLoan = await db.loan.update({
-        where: { id },
+        where: { id: loan.id },
         data: {
           remainingAmount: newRemaining,
           status: newStatus,
@@ -126,7 +141,7 @@ export async function PUT(request: NextRequest) {
       if (note !== undefined) updateData.note = note;
 
       const updatedLoan = await db.loan.update({
-        where: { id },
+        where: { id: loan.id },
         data: updateData,
         include: { repayments: { orderBy: { date: 'desc' } } }
       });
@@ -143,6 +158,9 @@ export async function PUT(request: NextRequest) {
 
 // DELETE loan
 export async function DELETE(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
@@ -151,11 +169,18 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Loan ID required' }, { status: 400 });
     }
 
+    const loan = await db.loan.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
+    if (!loan) {
+      return NextResponse.json({ error: 'Loan not found' }, { status: 404 });
+    }
+
     // Delete repayments first (cascade should handle this, but be explicit)
-    await db.loanRepayment.deleteMany({ where: { loanId: id } });
-    
+    await db.loanRepayment.deleteMany({ where: { loanId: loan.id } });
+
     // Delete loan
-    await db.loan.delete({ where: { id } });
+    await db.loan.delete({ where: { id: loan.id } });
 
     return NextResponse.json({ success: true });
   } catch (error) {

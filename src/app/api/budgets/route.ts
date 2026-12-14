@@ -1,16 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { Prisma } from '@prisma/client';
-import { getCurrentPeriod, getPeriodKey, parsePeriodKey, getPeriodDates } from '@/lib/periods';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
-// GET all budgets or filter by period
+// GET all budgets for the active ledger, optionally filtered by period/category
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const period = searchParams.get('period'); // Period key like "2024-P3"
     const category = searchParams.get('category');
 
-    let where: Prisma.BudgetWhereInput = {};
+    const where: Prisma.BudgetWhereInput = { ledgerId: auth.lid };
 
     if (period) {
       where.period = period;
@@ -34,6 +37,9 @@ export async function GET(request: NextRequest) {
 
 // POST create or update a budget
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { category, period, limit } = body;
@@ -47,23 +53,24 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid period format. Use format like "2024-P3"' }, { status: 400 });
     }
 
-    // Upsert: create or update if exists
-    const budget = await db.budget.upsert({
-      where: {
-        category_period: {
-          category,
-          period,
-        },
-      },
-      update: {
-        limit: parseFloat(limit),
-      },
-      create: {
-        category,
-        period,
-        limit: parseFloat(limit),
-      },
+    // Upsert: create or update if exists (scoped to the active ledger)
+    const existing = await db.budget.findFirst({
+      where: { ledgerId: auth.lid, category, period },
     });
+
+    const budget = existing
+      ? await db.budget.update({
+          where: { id: existing.id },
+          data: { limit: parseFloat(limit) },
+        })
+      : await db.budget.create({
+          data: {
+            ledgerId: auth.lid,
+            category,
+            period,
+            limit: parseFloat(limit),
+          },
+        });
 
     return NextResponse.json(budget, { status: 201 });
   } catch (error) {

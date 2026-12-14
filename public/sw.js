@@ -1,4 +1,4 @@
-const CACHE_NAME = 'techmari-budget-v1';
+const CACHE_NAME = 'techmari-budget-v2';
 const OFFLINE_URL = '/offline.html';
 
 const ASSETS_TO_CACHE = [
@@ -19,7 +19,7 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
-// Activate event - clean up old caches
+// Activate event - clean up old caches and purge stale API responses
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((cacheNames) => {
@@ -27,6 +27,13 @@ self.addEventListener('activate', (event) => {
         cacheNames
           .filter((cacheName) => cacheName !== CACHE_NAME)
           .map((cacheName) => caches.delete(cacheName))
+      );
+    }).then(async () => {
+      // Remove any previously cached API responses from older versions
+      const cache = await caches.open(CACHE_NAME);
+      const keys = await cache.keys();
+      await Promise.all(
+        keys.filter((req) => req.url.includes('/api/')).map((req) => cache.delete(req))
       );
     })
   );
@@ -45,23 +52,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // For API requests, always try network first
+  // For API requests: network only, never cached or served from cache.
+  // API responses are per-account (session-scoped), so a cached copy could
+  // leak one user's data to another user on a shared device.
   if (event.request.url.includes('/api/')) {
-    event.respondWith(
-      fetch(event.request)
-        .then((response) => {
-          // Clone the response to cache it
-          const responseClone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseClone);
-          });
-          return response;
-        })
-        .catch(() => {
-          // Return cached version if available
-          return caches.match(event.request);
-        })
-    );
     return;
   }
 

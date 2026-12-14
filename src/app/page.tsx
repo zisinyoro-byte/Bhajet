@@ -3,23 +3,23 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { InstallButton } from '@/components/PWARegister';
-import { AuthScreen } from '@/components/AuthScreen';
+import { AuthGate } from '@/components/AuthGate';
+import { LedgerMenu } from '@/components/LedgerMenu';
 import { NotificationManager, requestNotificationPermission } from '@/components/Notifications';
 import { GamificationPanel, ChallengesView, AchievementsView, useGamification } from '@/components/Gamification';
-import { BiometricQuickView, useQuickViewAvailable } from '@/components/BiometricQuickView';
 import { PullToRefresh } from '@/components/PullToRefresh';
-import { 
-  getCurrentPeriod, 
-  getPeriodKey, 
-  getPeriodShortName, 
+import {
+  getCurrentPeriod,
+  getPeriodKey,
+  getPeriodShortName,
   getPeriodDisplayName,
   getPeriodDates,
   getPeriodForDate,
-  PERIOD_NAMES 
+  PERIOD_NAMES
 } from '@/lib/periods';
 import { PeriodSelector, PeriodNavigation } from '@/components/PeriodSelector';
 import { haptics } from '@/lib/haptics';
-import { isOnline, cacheData, getCachedData, addToSyncQueue } from '@/lib/offline';
+import { clearAllOfflineData } from '@/lib/offline';
 
 // Types
 interface Transaction {
@@ -131,6 +131,20 @@ interface Summary {
   };
 }
 
+interface LedgerInfo {
+  id: string;
+  name: string;
+  type: string;
+  role: string;
+  inviteCode: string | null;
+}
+
+interface MeInfo {
+  user: { id: string; email: string; name: string };
+  activeLedgerId: string;
+  ledgers: LedgerInfo[];
+}
+
 const CURRENCIES = [
   { code: 'USD', symbol: '$' },
   { code: 'EUR', symbol: '€' },
@@ -147,8 +161,17 @@ const DEFAULT_ICONS: Record<string, string> = {
 };
 
 // API helpers
+// A 401 anywhere means the session cookie is missing/expired: broadcast so the
+// app re-checks the session and shows the sign-in screen.
+const handleAuthFailure = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('bhajet:unauthorized'));
+  }
+};
+
 const fetchData = async <T,>(url: string): Promise<T> => {
   const res = await fetch(url);
+  if (res.status === 401) handleAuthFailure();
   if (!res.ok) throw new Error('Failed to fetch');
   return res.json();
 };
@@ -159,6 +182,7 @@ const postData = async <T,>(url: string, data: unknown): Promise<T> => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
+  if (res.status === 401) handleAuthFailure();
   if (!res.ok) throw new Error('Failed to save');
   return res.json();
 };
@@ -169,12 +193,14 @@ const putData = async <T,>(url: string, data: unknown): Promise<T> => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
+  if (res.status === 401) handleAuthFailure();
   if (!res.ok) throw new Error('Failed to update');
   return res.json();
 };
 
 const deleteData = async (url: string): Promise<void> => {
   const res = await fetch(url, { method: 'DELETE' });
+  if (res.status === 401) handleAuthFailure();
   if (!res.ok) throw new Error('Failed to delete');
 };
 
@@ -200,10 +226,6 @@ export default function BudgetApp() {
   const [comparePeriodKey, setComparePeriodKey] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
   const [groupMode, setGroupMode] = useState<'date' | 'category' | 'period' | 'none'>('date');
-  const [pin, setPin] = useState('');
-  const [pinVerified, setPinVerified] = useState(false);
-  const [pinError, setPinError] = useState('');
-  const [showPinSetup, setShowPinSetup] = useState(false);
   const [toast, setToast] = useState('');
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
   const [showModal, setShowModal] = useState<string | null>(null);
@@ -245,7 +267,6 @@ export default function BudgetApp() {
   const [activeLoanId, setActiveLoanId] = useState<string | null>(null);
   
   // New feature states
-  const [showQuickView, setShowQuickView] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
   const [budgetSuggestions, setBudgetSuggestions] = useState<unknown[] | null>(null);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
@@ -323,6 +344,41 @@ export default function BudgetApp() {
   }, []);
 
   // Queries - all hooks must be called unconditionally
+  // Session check: null when signed out (drives the AuthGate screen)
+  const { data: me, isLoading: meLoading } = useQuery<MeInfo | null>({
+    queryKey: ['me'],
+    queryFn: async () => {
+      const res = await fetch('/api/auth/me');
+      if (res.status === 401) return null;
+      if (!res.ok) throw new Error('Session check failed');
+      return res.json();
+    },
+    retry: false,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // Re-check session whenever any API call reports a 401
+  useEffect(() => {
+    const onUnauthorized = () => {
+      queryClient.invalidateQueries({ queryKey: ['me'] });
+    };
+    window.addEventListener('bhajet:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('bhajet:unauthorized', onUnauthorized);
+  }, [queryClient]);
+
+  // Seed/initialize the signed-in user's active ledger once per session change
+  useEffect(() => {
+    if (!me) return;
+    const initApp = async () => {
+      try {
+        await postData('/api/init', {});
+      } catch (e) {
+        console.log('Init error:', e);
+      }
+    };
+    initApp();
+  }, [me?.user.id, me?.activeLedgerId]);
+
   const { data: settings } = useQuery<Settings>({
     queryKey: ['settings'],
     queryFn: () => fetchData<Settings>('/api/settings'),
@@ -567,44 +623,15 @@ export default function BudgetApp() {
     },
   });
 
-  // Initialize app and check session
+  // Online/offline detection
   useEffect(() => {
-    const initApp = async () => {
-      try {
-        await postData('/api/init', {});
-      } catch (e) {
-        console.log('Init error:', e);
-      }
-    };
-    initApp();
-
-    // Check for existing session
-    const session = localStorage.getItem('budget_session');
-    if (session) {
-      try {
-        const sessionData = JSON.parse(session);
-        // Session expires after 7 days
-        const sessionAge = Date.now() - sessionData.timestamp;
-        const sevenDays = 7 * 24 * 60 * 60 * 1000;
-        if (sessionAge < sevenDays) {
-          // Use setTimeout to avoid setState directly in effect
-          setTimeout(() => setPinVerified(true), 0);
-        } else {
-          localStorage.removeItem('budget_session');
-        }
-      } catch {
-        localStorage.removeItem('budget_session');
-      }
-    }
-
-    // Online/offline detection
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
-    
+
     setIsOffline(!navigator.onLine);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
@@ -634,24 +661,17 @@ export default function BudgetApp() {
   }, [view, budgetSuggestions, fetchBudgetSuggestions]);
 
   // Logout function
-  const handleLogout = useCallback(() => {
-    localStorage.removeItem('budget_session');
-    setPinVerified(false);
-    setPin('');
-    showToast('Logged out successfully');
-  }, [showToast]);
-
-  // Save session on successful verification
-  useEffect(() => {
-    if (pinVerified) {
-      localStorage.setItem('budget_session', JSON.stringify({
-        timestamp: Date.now(),
-      }));
+  const handleLogout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Even if the request fails, clear local state below.
     }
-  }, [pinVerified]);
-
-  // PIN status - derived from settings
-  const hasPinSet = useMemo(() => !!settings?.pin, [settings?.pin]);
+    await clearAllOfflineData().catch(() => undefined);
+    queryClient.clear();
+    queryClient.invalidateQueries({ queryKey: ['me'] });
+    showToast('Logged out successfully');
+  }, [queryClient, showToast]);
 
   // Dark mode
   useEffect(() => {
@@ -665,12 +685,12 @@ export default function BudgetApp() {
   // Show recurring alert when appropriate
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (summary?.pendingRecurring && summary.pendingRecurring.length > 0 && view === 'dashboard' && pinVerified) {
+      if (summary?.pendingRecurring && summary.pendingRecurring.length > 0 && view === 'dashboard' && me) {
         setShowModal('recurring-alert');
       }
     }, 100);
     return () => clearTimeout(timer);
-  }, [summary?.pendingRecurring, view, pinVerified]);
+  }, [summary?.pendingRecurring, view, me]);
 
   // Currency formatter
   const formatCurrency = useCallback((amount: number, showSymbol = true) => {
@@ -684,35 +704,6 @@ export default function BudgetApp() {
 
   // Escape HTML
   const escapeHtml = (str: string) => str.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  // PIN handling
-  const handlePinInput = (digit: string | number) => {
-    if (digit === 'clear') {
-      setPin('');
-      setPinError('');
-    } else if (digit === 'back') {
-      setPin(prev => prev.slice(0, -1));
-    } else if (pin.length < 4) {
-      const newPin = pin + digit;
-      setPin(newPin);
-
-      if (newPin.length === 4) {
-        setTimeout(() => {
-          if (!hasPinSet) {
-            putData('/api/settings', { pin: newPin }).then(() => {
-              setPinVerified(true);
-              showToast('PIN set successfully');
-            });
-          } else if (newPin === settings?.pin) {
-            setPinVerified(true);
-          } else {
-            setPin('');
-            setPinError('Incorrect PIN');
-          }
-        }, 200);
-      }
-    }
-  };
 
   // Get categories by type
   const incomeCategories = useMemo(() => categories.filter(c => c.type === 'income'), [categories]);
@@ -986,37 +977,21 @@ export default function BudgetApp() {
     showToast('Listening...');
   }, [showToast]);
 
-  // PIN Screen - rendered after all hooks
-  // Show when: (has PIN and not verified) OR (user wants to set up PIN)
-  if ((hasPinSet && !pinVerified) || showPinSetup) {
+  // Session gate - rendered after all hooks
+  if (meLoading) {
     return (
-      <AuthScreen
-        hasPin={hasPinSet}
-        storedPin={settings?.pin || null}
-        biometricEnabled={settings?.biometricEnabled ?? false}
-        onVerified={() => {
-          setPinVerified(true);
-          setShowPinSetup(false);
-        }}
-        onSetPin={async (newPin) => {
-          try {
-            await putData('/api/settings', { pin: newPin });
-            await queryClient.invalidateQueries({ queryKey: ['settings'] });
-            showToast('PIN set successfully');
-          } catch (error) {
-            showToast('Failed to save PIN');
-            throw error;
-          }
-        }}
-        onResetApp={async () => {
-          try {
-            await putData('/api/settings', { pin: null, biometricEnabled: false });
-            await queryClient.invalidateQueries({ queryKey: ['settings'] });
-            setPinVerified(false);
-            showToast('PIN removed');
-          } catch (error) {
-            showToast('Failed to reset PIN');
-          }
+      <div className="min-h-screen bg-background flex items-center justify-center">
+        <div className="text-muted-foreground text-sm animate-pulse">Loading...</div>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <AuthGate
+        onAuthed={() => {
+          queryClient.clear();
+          queryClient.invalidateQueries({ queryKey: ['me'] });
         }}
       />
     );
@@ -1038,6 +1013,10 @@ export default function BudgetApp() {
               Techmari Budget
             </div>
             <div className="flex items-center gap-2">
+              {/* Ledger switcher (personal / household) */}
+              <LedgerMenu onChanged={() => {
+                clearAllOfflineData().catch(() => undefined);
+              }} />
               {/* Offline indicator */}
               {isOffline && (
                 <div className="flex items-center gap-1 px-2 py-1 bg-orange-500 text-white text-xs rounded-full animate-pulse">
@@ -2213,82 +2192,31 @@ export default function BudgetApp() {
 
                   <InstallButton />
 
-                  {/* Security Section */}
+                  {/* Account Section */}
                   <div className="pt-2 border-t">
-                    <label className="text-xs text-muted-foreground mb-2 block">Security</label>
-                    <div className="flex items-center justify-between p-3 bg-muted rounded-xl">
-                      <div className="flex items-center gap-2">
-                        <span className="text-lg">🔐</span>
-                        <div>
-                          <div className="font-medium text-sm">PIN Lock</div>
-                          <div className="text-xs text-muted-foreground">
-                            {hasPinSet ? 'PIN is set' : 'No PIN set'}
-                          </div>
+                    <label className="text-xs text-muted-foreground mb-2 block">Account</label>
+                    <div className="flex items-center gap-3 p-3 bg-muted rounded-xl">
+                      <span className="text-lg">👤</span>
+                      <div className="min-w-0">
+                        <div className="font-medium text-sm truncate">
+                          {me?.user.name || me?.user.email}
+                        </div>
+                        <div className="text-xs text-muted-foreground truncate">
+                          {me?.user.email} · Switch ledgers from the top menu
                         </div>
                       </div>
-                      <button
-                        onClick={async () => {
-                          if (hasPinSet) {
-                            if (confirm('Remove PIN lock? This will also disable biometric login.')) {
-                              setPinVerified(false);
-                              updateSettings.mutate({ pin: null, biometricEnabled: false });
-                            }
-                          } else {
-                            setShowPinSetup(true);
-                          }
-                        }}
-                        className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${
-                          hasPinSet
-                            ? 'bg-red-100 text-red-600 hover:bg-red-200'
-                            : 'bg-blue-600 text-white hover:bg-blue-700'
-                        }`}
-                      >
-                        {hasPinSet ? 'Remove' : 'Set PIN'}
-                      </button>
                     </div>
 
-                    {/* Biometric Toggle */}
-                    {hasPinSet && (
-                      <div className="flex items-center justify-between p-3 bg-muted rounded-xl mt-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-lg">👆</span>
-                          <div>
-                            <div className="font-medium text-sm">Biometric Login</div>
-                            <div className="text-xs text-muted-foreground">
-                              Face ID / Fingerprint
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => {
-                            const newValue = !settings?.biometricEnabled;
-                            updateSettings.mutate({
-                              biometricEnabled: newValue
-                            });
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-colors ${
-                            settings?.biometricEnabled
-                              ? 'bg-green-100 text-green-600'
-                              : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                          }`}
-                        >
-                          {settings?.biometricEnabled ? '✓ On' : 'Off'}
-                        </button>
-                      </div>
-                    )}
-
                     {/* Logout Button */}
-                    {hasPinSet && pinVerified && (
-                      <button
-                        onClick={handleLogout}
-                        className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 text-red-600 font-semibold mt-2"
-                      >
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
-                          <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
-                        </svg>
-                        Logout
-                      </button>
-                    )}
+                    <button
+                      onClick={handleLogout}
+                      className="w-full flex items-center justify-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800 text-red-600 font-semibold mt-2"
+                    >
+                      <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/>
+                      </svg>
+                      Logout
+                    </button>
                   </div>
                   
                   {/* Quick Access */}

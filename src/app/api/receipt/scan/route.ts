@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { requireAuth, unauthorized } from '@/lib/auth';
 import ZAI from 'z-ai-web-dev-sdk';
 
 interface ReceiptData {
@@ -11,6 +12,9 @@ interface ReceiptData {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { imageBase64 } = body;

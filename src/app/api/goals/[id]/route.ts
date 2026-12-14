@@ -1,14 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
 // GET single goal
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { id } = await params;
-    const goal = await db.goal.findUnique({ where: { id } });
+    const goal = await db.goal.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
 
     if (!goal) {
       return NextResponse.json({ error: 'Goal not found' }, { status: 404 });
@@ -26,12 +32,17 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { id } = await params;
     const body = await request.json();
     const { name, target, current, deposit, withdraw } = body;
 
-    const existing = await db.goal.findUnique({ where: { id } });
+    const existing = await db.goal.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
     if (!existing) {
       return NextResponse.json({ error: 'Goal not found' }, { status: 404 });
     }
@@ -52,7 +63,7 @@ export async function PUT(
     }
 
     const goal = await db.goal.update({
-      where: { id },
+      where: { id: existing.id },
       data: updateData,
     });
 
@@ -68,15 +79,20 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { id } = await params;
 
-    const existing = await db.goal.findUnique({ where: { id } });
+    const existing = await db.goal.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
     if (!existing) {
       return NextResponse.json({ error: 'Goal not found' }, { status: 404 });
     }
 
-    await db.goal.delete({ where: { id } });
+    await db.goal.delete({ where: { id: existing.id } });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deleting goal:', error);

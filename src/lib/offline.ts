@@ -218,6 +218,22 @@ export async function clearCache(): Promise<void> {
   });
 }
 
+// Wipe every offline store. Called on logout and ledger switch so queued
+// entries from one account/ledger can never be replayed into another.
+export async function clearAllOfflineData(): Promise<void> {
+  const database = await initOfflineDB();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(['transactions', 'goals', 'loans', 'syncQueue', 'cache'], 'readwrite');
+    tx.objectStore('transactions').clear();
+    tx.objectStore('goals').clear();
+    tx.objectStore('loans').clear();
+    tx.objectStore('syncQueue').clear();
+    tx.objectStore('cache').clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 // Check online status
 export function isOnline(): boolean {
   return typeof navigator !== 'undefined' ? navigator.onLine : true;

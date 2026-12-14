@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
-// GET all recurring bills
-export async function GET() {
+// GET all recurring bills for the active ledger
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const recurring = await db.recurring.findMany({
+      where: { ledgerId: auth.lid },
       orderBy: { name: 'asc' },
     });
     return NextResponse.json(recurring);
@@ -16,6 +21,9 @@ export async function GET() {
 
 // POST create a new recurring bill
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { name, amount, category } = body;
@@ -26,6 +34,7 @@ export async function POST(request: NextRequest) {
 
     const recurring = await db.recurring.create({
       data: {
+        ledgerId: auth.lid,
         name,
         amount: parseFloat(amount),
         category,

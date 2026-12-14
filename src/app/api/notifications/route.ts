@@ -1,17 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December'
 ];
 
-// Get pending bill reminders
-export async function GET() {
+// Get pending bill reminders for the active ledger
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const [settings, recurring] = await Promise.all([
-      db.settings.findFirst(),
-      db.recurring.findMany(),
+      db.settings.findFirst({ where: { userId: auth.uid } }),
+      db.recurring.findMany({ where: { ledgerId: auth.lid } }),
     ]);
 
     if (!settings) {
@@ -19,9 +23,8 @@ export async function GET() {
     }
 
     const now = new Date();
-    const currentDay = now.getDate();
     const reminderDays = settings.billReminderDays || 3;
-    
+
     // Calculate which bills are due soon
     const reminders = recurring.map(bill => {
       // For simplicity, assume bills are due on the same day each month
@@ -29,14 +32,14 @@ export async function GET() {
       const lastDate = bill.lastDate ? new Date(bill.lastDate) : null;
       const lastMonth = lastDate?.getMonth();
       const currentMonth = now.getMonth();
-      
+
       // If bill was paid this month, no reminder needed
       const paidThisMonth = lastMonth === currentMonth;
-      
+
       // Calculate days until next due (assume bills due on 1st of each month)
       const nextDueDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
       const daysUntilDue = Math.ceil((nextDueDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      
+
       return {
         ...bill,
         paidThisMonth,
@@ -58,16 +61,19 @@ export async function GET() {
 
 // Send test notification
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { type = 'test', billName, amount } = body;
 
     // This endpoint is called by the client to prepare notification data
     // The actual notification is shown by the browser using the Notification API
-    
+
     let message = '';
     let title = 'Techmari Budget';
-    
+
     switch (type) {
       case 'bill_reminder':
         title = '📅 Bill Reminder';
@@ -90,8 +96,8 @@ export async function POST(request: NextRequest) {
         message = 'Notifications are working correctly!';
     }
 
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       title,
       message,
     });

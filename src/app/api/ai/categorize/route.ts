@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 import ZAI from 'z-ai-web-dev-sdk';
 
 // Default expense categories with keywords for local matching
@@ -73,15 +74,15 @@ Category:`;
   }
 }
 
-// Learn from user corrections
-async function learnFromCorrection(category: string, description: string) {
+// Learn from user corrections (per ledger)
+async function learnFromCorrection(ledgerId: string, category: string, description: string) {
   const words = description.toLowerCase().split(/\s+/);
-  
+
   for (const word of words) {
     if (word.length < 3) continue; // Skip short words
-    
-    const existing = await db.categoryLearning.findUnique({
-      where: { category_keyword: { category, keyword: word } }
+
+    const existing = await db.categoryLearning.findFirst({
+      where: { ledgerId, category, keyword: word }
     });
 
     if (existing) {
@@ -91,16 +92,16 @@ async function learnFromCorrection(category: string, description: string) {
       });
     } else {
       await db.categoryLearning.create({
-        data: { category, keyword: word }
+        data: { ledgerId, category, keyword: word }
       });
     }
   }
 }
 
-// Get learned keywords for a category
-async function getLearnedCategories(): Promise<Record<string, string[]>> {
+// Get learned keywords for a ledger
+async function getLearnedCategories(ledgerId: string): Promise<Record<string, string[]>> {
   const learning = await db.categoryLearning.findMany({
-    where: { count: { gte: 2 } }, // Only keywords seen multiple times
+    where: { ledgerId, count: { gte: 2 } }, // Only keywords seen multiple times
     orderBy: { count: 'desc' }
   });
 
@@ -117,6 +118,9 @@ async function getLearnedCategories(): Promise<Record<string, string[]>> {
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { description, type = 'expense', learn, previousCategory } = body;
@@ -127,19 +131,19 @@ export async function POST(request: NextRequest) {
 
     // Handle learning from corrections
     if (learn && previousCategory) {
-      await learnFromCorrection(learn, description);
+      await learnFromCorrection(auth.lid, learn, description);
       return NextResponse.json({ success: true, message: 'Learned from correction' });
     }
 
-    // Get existing categories
+    // Get existing categories for this ledger
     const categories = await db.category.findMany({
-      where: { type }
+      where: { ledgerId: auth.lid, type }
     });
-    
+
     const categoryNames = categories.map(c => c.name);
 
     // Get learned keywords
-    const learnedCategories = await getLearnedCategories();
+    const learnedCategories = await getLearnedCategories(auth.lid);
 
     // Try learned keywords first
     const lowerDesc = description.toLowerCase();
@@ -179,6 +183,9 @@ export async function POST(request: NextRequest) {
 
 // Get suggestions for partial input
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const query = searchParams.get('q') || '';
@@ -188,9 +195,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ suggestions: [] });
     }
 
-    // Get learned keywords that match
+    // Get learned keywords that match (this ledger only)
     const learning = await db.categoryLearning.findMany({
       where: {
+        ledgerId: auth.lid,
         keyword: { contains: query.toLowerCase() },
         count: { gte: 2 }
       },

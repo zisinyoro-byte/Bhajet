@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
+import { getCurrentPeriod, getPeriodKey } from '@/lib/periods';
 
 const CURRENCIES: Record<string, string> = {
   'USD': '$',
@@ -55,7 +57,7 @@ async function sendEmail({ to, subject, html }: EmailData): Promise<boolean> {
 function generateReportHTML(
   settings: { currency: string },
   transactions: { type: string; amount: number; category: string; date: string; note: string | null }[],
-  budgets: { category: string; month: string; limit: number }[],
+  budgets: { category: string; period: string; limit: number }[],
   goals: { name: string; target: number; current: number }[],
   recurring: { name: string; amount: number; category: string }[],
   period: 'weekly' | 'monthly'
@@ -84,9 +86,10 @@ function generateReportHTML(
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5);
 
-  // Current month budgets
-  const currentMonth = MONTHS[now.getMonth()];
-  const monthBudgets = budgets.filter(b => b.month === currentMonth);
+  // Current period budgets
+  const currentPeriodKey = getPeriodKey(getCurrentPeriod().id, getCurrentPeriod().year);
+  const monthBudgets = budgets.filter(b => b.period === currentPeriodKey);
+  const currentMonth = MONTHS[new Date().getMonth()];
 
   const periodLabel = period === 'weekly' ? 'Weekly' : 'Monthly';
 
@@ -252,6 +255,9 @@ function generateReportHTML(
 }
 
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { email, period = 'weekly' } = body;
@@ -260,13 +266,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Email is required' }, { status: 400 });
     }
 
-    // Fetch all data
+    // Fetch all data for the active ledger
     const [settings, transactions, budgets, goals, recurring] = await Promise.all([
-      db.settings.findFirst(),
-      db.transaction.findMany({ orderBy: { date: 'desc' } }),
-      db.budget.findMany(),
-      db.goal.findMany(),
-      db.recurring.findMany(),
+      db.settings.findFirst({ where: { userId: auth.uid } }),
+      db.transaction.findMany({ where: { ledgerId: auth.lid }, orderBy: { date: 'desc' } }),
+      db.budget.findMany({ where: { ledgerId: auth.lid } }),
+      db.goal.findMany({ where: { ledgerId: auth.lid } }),
+      db.recurring.findMany({ where: { ledgerId: auth.lid } }),
     ]);
 
     if (!settings) {
@@ -329,17 +335,20 @@ export async function POST(request: NextRequest) {
 
 // Preview endpoint (returns HTML instead of sending)
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const period = (searchParams.get('period') || 'weekly') as 'weekly' | 'monthly';
 
-    // Fetch all data
+    // Fetch all data for the active ledger
     const [settings, transactions, budgets, goals, recurring] = await Promise.all([
-      db.settings.findFirst(),
-      db.transaction.findMany({ orderBy: { date: 'desc' } }),
-      db.budget.findMany(),
-      db.goal.findMany(),
-      db.recurring.findMany(),
+      db.settings.findFirst({ where: { userId: auth.uid } }),
+      db.transaction.findMany({ where: { ledgerId: auth.lid }, orderBy: { date: 'desc' } }),
+      db.budget.findMany({ where: { ledgerId: auth.lid } }),
+      db.goal.findMany({ where: { ledgerId: auth.lid } }),
+      db.recurring.findMany({ where: { ledgerId: auth.lid } }),
     ]);
 
     if (!settings) {

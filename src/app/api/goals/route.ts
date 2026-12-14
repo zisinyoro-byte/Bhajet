@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
-// GET all goals
-export async function GET() {
+// GET all goals for the active ledger
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const goals = await db.goal.findMany({
+      where: { ledgerId: auth.lid },
       orderBy: { createdAt: 'asc' },
     });
     return NextResponse.json(goals);
@@ -16,6 +21,9 @@ export async function GET() {
 
 // POST create a new goal
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
     const { name, target } = body;
@@ -26,6 +34,7 @@ export async function POST(request: NextRequest) {
 
     const goal = await db.goal.create({
       data: {
+        ledgerId: auth.lid,
         name,
         target: parseFloat(target),
         current: 0,

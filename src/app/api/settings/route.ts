@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
-// GET settings
-export async function GET() {
+// GET settings for the signed-in user
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
-    let settings = await db.settings.findFirst();
+    let settings = await db.settings.findFirst({
+      where: { userId: auth.uid },
+    });
 
-    // Create default settings if none exist
+    // Create default settings if none exist for this user
     if (!settings) {
       settings = await db.settings.create({
         data: {
+          userId: auth.uid,
           currency: 'USD',
           theme: 'light',
         },
@@ -25,24 +32,30 @@ export async function GET() {
 
 // PUT update settings
 export async function PUT(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
-    const { 
-      currency, 
-      theme, 
-      pin, 
+    const {
+      currency,
+      theme,
+      pin,
       biometricEnabled,
       email,
       emailReportFrequency,
       notificationsEnabled,
-      billReminderDays 
+      billReminderDays
     } = body;
 
-    let settings = await db.settings.findFirst();
+    let settings = await db.settings.findFirst({
+      where: { userId: auth.uid },
+    });
 
     if (!settings) {
       settings = await db.settings.create({
         data: {
+          userId: auth.uid,
           currency: currency || 'USD',
           theme: theme || 'light',
           pin: pin || null,

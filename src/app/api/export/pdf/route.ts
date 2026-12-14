@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
+import { getCurrentPeriod, getPeriodKey } from '@/lib/periods';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
@@ -17,18 +19,21 @@ const MONTHS = [
 ];
 
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const period = searchParams.get('period') || 'all'; // 'all', 'month', '3months'
     const type = searchParams.get('type') || 'transactions'; // 'transactions', 'summary', 'full'
 
-    // Fetch all data
+    // Fetch all data for the active ledger
     const [settings, transactions, budgets, goals, recurring] = await Promise.all([
-      db.settings.findFirst(),
-      db.transaction.findMany({ orderBy: { date: 'desc' } }),
-      db.budget.findMany(),
-      db.goal.findMany(),
-      db.recurring.findMany(),
+      db.settings.findFirst({ where: { userId: auth.uid } }),
+      db.transaction.findMany({ where: { ledgerId: auth.lid }, orderBy: { date: 'desc' } }),
+      db.budget.findMany({ where: { ledgerId: auth.lid } }),
+      db.goal.findMany({ where: { ledgerId: auth.lid } }),
+      db.recurring.findMany({ where: { ledgerId: auth.lid } }),
     ]);
 
     if (!settings) {
@@ -202,21 +207,21 @@ export async function GET(request: NextRequest) {
 
     // Budget Status
     if (budgets.length > 0 && type === 'full') {
-      const currentMonth = MONTHS[now.getMonth()];
-      const monthBudgets = budgets.filter(b => b.month === currentMonth);
-      
-      if (monthBudgets.length > 0) {
+      const currentPeriodKey = getPeriodKey(getCurrentPeriod().id, getCurrentPeriod().year);
+      const periodBudgets = budgets.filter(b => b.period === currentPeriodKey);
+
+      if (periodBudgets.length > 0) {
         if (yPos > 220) {
           doc.addPage();
           yPos = 20;
         }
-        
+
         doc.setTextColor(0);
         doc.setFontSize(16);
-        doc.text(`Budget Status - ${currentMonth}`, 14, yPos);
-        
+        doc.text(`Budget Status - ${currentPeriodKey}`, 14, yPos);
+
         yPos += 8;
-        const budgetData = monthBudgets.map(b => {
+        const budgetData = periodBudgets.map(b => {
           const spent = categorySpending[b.category] || 0;
           const remaining = b.limit - spent;
           return [

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
 // Default challenges templates
 const CHALLENGE_TEMPLATES = [
@@ -47,19 +48,23 @@ const CHALLENGE_TEMPLATES = [
   },
 ];
 
-// GET all challenges
-export async function GET() {
+// GET all challenges for the signed-in user
+export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const challenges = await db.challenge.findMany({
+      where: { userId: auth.uid },
       orderBy: { createdAt: 'desc' }
     });
 
     // Calculate progress for active challenges
     const now = new Date().toISOString().split('T')[0];
-    
+
     const challengesWithProgress = challenges.map(c => {
       let progress = 0;
-      
+
       if (c.type === '52week') {
         // Calculate week number since start
         const startWeek = Math.floor((Date.now() - new Date(c.startDate).getTime()) / (7 * 24 * 60 * 60 * 1000)) + 1;
@@ -73,15 +78,15 @@ export async function GET() {
         ...c,
         progress,
         isExpired: c.endDate && now > c.endDate,
-        daysRemaining: c.endDate 
+        daysRemaining: c.endDate
           ? Math.max(0, Math.ceil((new Date(c.endDate).getTime() - Date.now()) / (24 * 60 * 60 * 1000)))
           : null,
       };
     });
 
-    return NextResponse.json({ 
+    return NextResponse.json({
       challenges: challengesWithProgress,
-      templates: CHALLENGE_TEMPLATES 
+      templates: CHALLENGE_TEMPLATES
     });
   } catch (error) {
     console.error('Error fetching challenges:', error);
@@ -91,22 +96,26 @@ export async function GET() {
 
 // POST - Create or update challenge
 export async function POST(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const body = await request.json();
-    const { 
-      name, 
-      description, 
-      type, 
-      target, 
+    const {
+      name,
+      description,
+      type,
+      target,
       endDate,
       action // 'create', 'update', 'complete', 'fail', 'deposit'
     } = body;
 
     if (action === 'create') {
       const now = new Date().toISOString().split('T')[0];
-      
+
       const challenge = await db.challenge.create({
         data: {
+          userId: auth.uid,
           name,
           description,
           type,
@@ -122,9 +131,16 @@ export async function POST(request: NextRequest) {
 
     if (action === 'deposit') {
       const { id, amount } = body;
-      
+
+      const existing = await db.challenge.findFirst({
+        where: { id, userId: auth.uid },
+      });
+      if (!existing) {
+        return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
+      }
+
       const challenge = await db.challenge.update({
-        where: { id },
+        where: { id: existing.id },
         data: {
           current: { increment: parseFloat(amount) }
         }
@@ -133,12 +149,12 @@ export async function POST(request: NextRequest) {
       // Check if completed
       if (challenge.current >= challenge.target) {
         const updated = await db.challenge.update({
-          where: { id },
+          where: { id: existing.id },
           data: { status: 'completed' }
         });
 
         // Award points
-        const settings = await db.settings.findFirst();
+        const settings = await db.settings.findFirst({ where: { userId: auth.uid } });
         if (settings) {
           await db.settings.update({
             where: { id: settings.id },
@@ -146,7 +162,7 @@ export async function POST(request: NextRequest) {
           });
         }
 
-        return NextResponse.json({ 
+        return NextResponse.json({
           challenge: updated,
           completed: true,
           pointsEarned: challenge.points
@@ -158,14 +174,21 @@ export async function POST(request: NextRequest) {
 
     if (action === 'complete' || action === 'fail') {
       const { id } = body;
-      
+
+      const existing = await db.challenge.findFirst({
+        where: { id, userId: auth.uid },
+      });
+      if (!existing) {
+        return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
+      }
+
       const challenge = await db.challenge.update({
-        where: { id },
+        where: { id: existing.id },
         data: { status: action === 'complete' ? 'completed' : 'failed' }
       });
 
       if (action === 'complete') {
-        const settings = await db.settings.findFirst();
+        const settings = await db.settings.findFirst({ where: { userId: auth.uid } });
         if (settings) {
           await db.settings.update({
             where: { id: settings.id },
@@ -186,6 +209,9 @@ export async function POST(request: NextRequest) {
 
 // DELETE challenge
 export async function DELETE(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
@@ -194,7 +220,14 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: 'Challenge ID required' }, { status: 400 });
     }
 
-    await db.challenge.delete({ where: { id } });
+    const existing = await db.challenge.findFirst({
+      where: { id, userId: auth.uid },
+    });
+    if (!existing) {
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
+    }
+
+    await db.challenge.delete({ where: { id: existing.id } });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deleting challenge:', error);

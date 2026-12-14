@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 import { getCurrentPeriod, getPeriodKey, getPeriodForDate } from '@/lib/periods';
 
 interface CategorySpending {
@@ -13,14 +14,18 @@ interface CategorySpending {
   periodsAnalyzed: number;
 }
 
-// Analyze spending patterns and suggest budget limits
+// Analyze spending patterns and suggest budget limits (active ledger only)
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const periodsToAnalyze = parseInt(searchParams.get('periods') || '6');
-    
-    // Get all transactions
+
+    // Get all transactions for this ledger
     const transactions = await db.transaction.findMany({
+      where: { ledgerId: auth.lid },
       orderBy: { date: 'asc' }
     });
 
@@ -28,12 +33,12 @@ export async function GET(request: NextRequest) {
     const currentPeriod = getCurrentPeriod();
     const currentPeriodKey = getPeriodKey(currentPeriod.id, currentPeriod.year);
     const existingBudgets = await db.budget.findMany({
-      where: { period: currentPeriodKey }
+      where: { ledgerId: auth.lid, period: currentPeriodKey }
     });
 
     // Group spending by period and category
     const spendingByPeriodAndCategory: Record<string, Record<string, number>> = {};
-    
+
     transactions
       .filter(t => t.type === 'expenditure')
       .forEach(t => {
@@ -41,7 +46,7 @@ export async function GET(request: NextRequest) {
         const periodNum = getPeriodForDate(date);
         const year = date.getFullYear();
         const periodKey = getPeriodKey(periodNum, year);
-        
+
         if (!spendingByPeriodAndCategory[periodKey]) {
           spendingByPeriodAndCategory[periodKey] = {};
         }
@@ -63,10 +68,10 @@ export async function GET(request: NextRequest) {
     });
 
     const categoryAnalysis: CategorySpending[] = [];
-    
+
     allCategories.forEach(category => {
       const periodSpendings: number[] = [];
-      
+
       recentPeriods.forEach(period => {
         const spent = spendingByPeriodAndCategory[period]?.[category] || 0;
         periodSpendings.push(spent);
@@ -89,7 +94,7 @@ export async function GET(request: NextRequest) {
         const older = periodSpendings.slice(Math.floor(periodSpendings.length / 2));
         const recentAvg = recent.reduce((a, b) => a + b, 0) / recent.length;
         const olderAvg = older.reduce((a, b) => a + b, 0) / older.length;
-        
+
         if (olderAvg > 0) {
           const changePercent = ((recentAvg - olderAvg) / olderAvg) * 100;
           if (changePercent > 10) trend = 'increasing';
@@ -117,10 +122,10 @@ export async function GET(request: NextRequest) {
       // Suggest budget based on average + 10% buffer, but at least max * 1.05
       const baseSuggestion = cat.avgPerPeriod * 1.1;
       const maxBuffer = cat.maxPerPeriod * 1.05;
-      
+
       // Use the higher of the two, but consider trend
       let suggestedLimit = Math.max(baseSuggestion, maxBuffer);
-      
+
       // Adjust for trend
       if (cat.trend === 'increasing') {
         suggestedLimit *= 1.1; // Add 10% more for increasing trend
@@ -133,11 +138,11 @@ export async function GET(request: NextRequest) {
 
       // Check if budget exists
       const existing = existingBudgets.find(b => b.category === cat.category);
-      
+
       // Determine recommendation
       let recommendation: 'create' | 'increase' | 'decrease' | 'maintain' = 'create';
       let confidence = Math.min(cat.periodsAnalyzed / periodsToAnalyze, 1);
-      
+
       if (existing) {
         if (suggestedLimit > existing.limit * 1.2) {
           recommendation = 'increase';
@@ -167,19 +172,19 @@ export async function GET(request: NextRequest) {
     // Calculate overall insights
     const totalAvgSpending = categoryAnalysis.reduce((a, b) => a + b.avgPerPeriod, 0);
     const totalSuggestedBudget = suggestions.reduce((a, b) => a + b.suggestedLimit, 0);
-    
+
     // Get income data for context
     const totalIncome = transactions
       .filter(t => t.type === 'income')
       .reduce((a, b) => a + b.amount, 0);
-    
+
     const periodsInData = new Set(
       transactions.map(t => {
         const date = new Date(t.date);
         return getPeriodKey(getPeriodForDate(date), date.getFullYear());
       })
     ).size;
-    
+
     const avgIncomePerPeriod = periodsInData > 0 ? totalIncome / periodsInData : 0;
 
     return NextResponse.json({
@@ -209,15 +214,15 @@ export async function GET(request: NextRequest) {
 }
 
 function generateReasoning(
-  cat: CategorySpending, 
-  currentBudget: number | undefined, 
+  cat: CategorySpending,
+  currentBudget: number | undefined,
   suggested: number,
   recommendation: string
 ): string {
-  const trendText = cat.trend === 'increasing' 
-    ? 'spending has been trending upward' 
-    : cat.trend === 'decreasing' 
-      ? 'spending has been trending downward' 
+  const trendText = cat.trend === 'increasing'
+    ? 'spending has been trending upward'
+    : cat.trend === 'decreasing'
+      ? 'spending has been trending downward'
       : 'spending has been relatively stable';
 
   if (recommendation === 'create') {

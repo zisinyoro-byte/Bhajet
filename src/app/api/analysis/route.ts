@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 import { getCurrentPeriod, getPeriodDates, getPeriodForDate, getPeriodKey, parsePeriodKey, getAllPeriodsForYear, PERIOD_NAMES } from '@/lib/periods';
 
 interface PeriodData {
@@ -28,27 +29,36 @@ interface CategoryAnalysis {
 
 // GET comprehensive analysis data
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const period = searchParams.get('period') || 'all'; // 'week', 'month', '3months', 'year', 'all'
     const compareWith = searchParams.get('compareWith'); // Period key to compare with (e.g., "2024-P2")
     const currentPeriodKeyParam = searchParams.get('currentPeriod'); // Period key for current period view
 
-    // Get all transactions
+    // Get all transactions for the active ledger
     const transactions = await db.transaction.findMany({
+      where: { ledgerId: auth.lid },
       orderBy: { date: 'asc' }
     });
 
     // Get loans data
     const loans = await db.loan.findMany({
+      where: { ledgerId: auth.lid },
       include: { repayments: true }
     });
 
     // Get savings goals
-    const goals = await db.goal.findMany();
+    const goals = await db.goal.findMany({
+      where: { ledgerId: auth.lid },
+    });
 
     // Get budgets
-    const budgets = await db.budget.findMany();
+    const budgets = await db.budget.findMany({
+      where: { ledgerId: auth.lid },
+    });
 
     // Calculate date range based on period
     const now = new Date();

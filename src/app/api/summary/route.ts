@@ -1,15 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 import { parsePeriodKey, getPeriodDates, getCurrentPeriod, getPeriodForDate } from '@/lib/periods';
 
 // GET summary data for dashboard
 export async function GET(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { searchParams } = new URL(request.url);
     const period = searchParams.get('period'); // Period key like "2024-P3"
 
-    // Get all transactions
-    const transactions = await db.transaction.findMany();
+    // Get all transactions for the active ledger
+    const transactions = await db.transaction.findMany({
+      where: { ledgerId: auth.lid },
+    });
 
     // Calculate totals
     let totalIncome = 0;
@@ -36,6 +42,7 @@ export async function GET(request: NextRequest) {
 
     // Get loans data
     const loans = await db.loan.findMany({
+      where: { ledgerId: auth.lid },
       include: { repayments: true }
     });
 
@@ -46,7 +53,9 @@ export async function GET(request: NextRequest) {
     const totalOutstanding = loans.reduce((sum, l) => sum + l.remainingAmount, 0);
 
     // Get savings goals data
-    const goals = await db.goal.findMany();
+    const goals = await db.goal.findMany({
+      where: { ledgerId: auth.lid },
+    });
     const totalSavings = goals.reduce((sum, g) => sum + g.current, 0);
 
     // Available balance = Income - Expenditure - Loans given out + Loans repaid - Savings
@@ -56,7 +65,7 @@ export async function GET(request: NextRequest) {
     let budgets: Array<{ id: string; category: string; period: string; limit: number }> = [];
     if (period) {
       budgets = await db.budget.findMany({
-        where: { period },
+        where: { ledgerId: auth.lid, period },
       });
     }
 
@@ -78,7 +87,9 @@ export async function GET(request: NextRequest) {
 
     // Get pending recurring bills
     // Check if there's a recurring bill that hasn't been recorded in the current period
-    const recurring = await db.recurring.findMany();
+    const recurring = await db.recurring.findMany({
+      where: { ledgerId: auth.lid },
+    });
     const now = new Date();
     const currentPeriod = getCurrentPeriod();
     const { startDate: periodStart, endDate: periodEnd } = getPeriodDates(currentPeriod.id, currentPeriod.year);

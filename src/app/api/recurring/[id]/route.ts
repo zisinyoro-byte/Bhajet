@@ -1,23 +1,29 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized } from '@/lib/auth';
 
 // PUT update recurring (mainly for updating lastDate)
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { id } = await params;
     const body = await request.json();
     const { name, amount, category, lastDate } = body;
 
-    const existing = await db.recurring.findUnique({ where: { id } });
+    const existing = await db.recurring.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
     if (!existing) {
       return NextResponse.json({ error: 'Recurring not found' }, { status: 404 });
     }
 
     const recurring = await db.recurring.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         name: name || existing.name,
         amount: amount !== undefined ? parseFloat(amount) : existing.amount,
@@ -38,15 +44,20 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
     const { id } = await params;
 
-    const existing = await db.recurring.findUnique({ where: { id } });
+    const existing = await db.recurring.findFirst({
+      where: { id, ledgerId: auth.lid },
+    });
     if (!existing) {
       return NextResponse.json({ error: 'Recurring not found' }, { status: 404 });
     }
 
-    await db.recurring.delete({ where: { id } });
+    await db.recurring.delete({ where: { id: existing.id } });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error deleting recurring:', error);

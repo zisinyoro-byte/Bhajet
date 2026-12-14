@@ -1,43 +1,24 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { requireAuth, unauthorized, seedDefaultCategories } from '@/lib/auth';
 
-// POST initialize default data
-export async function POST() {
+// POST initialize default data for the signed-in user's active ledger.
+// Safe to call repeatedly: it only seeds what is missing.
+async function initialize(request: NextRequest) {
+  const auth = await requireAuth(request);
+  if (!auth) return unauthorized();
+
   try {
-    // Check if already initialized
-    const existingCategories = await db.category.count();
-    const existingSettings = await db.settings.findFirst();
-
-    // Create default settings if none exist
+    // Ensure settings exist for this user
+    const existingSettings = await db.settings.findFirst({ where: { userId: auth.uid } });
     if (!existingSettings) {
-      await db.settings.create({
-        data: {
-          currency: 'USD',
-          theme: 'light',
-        },
-      });
+      await db.settings.create({ data: { userId: auth.uid } });
     }
 
-    // Create default categories if none exist
-    if (existingCategories === 0) {
-      const defaultCategories = [
-        { name: 'Salary', type: 'income', icon: '💰' },
-        { name: 'Investment', type: 'income', icon: '📈' },
-        { name: 'Other Income', type: 'income', icon: '💵' },
-        { name: 'Food', type: 'expense', icon: '🍔' },
-        { name: 'Transport', type: 'expense', icon: '🚗' },
-        { name: 'Shopping', type: 'expense', icon: '🛍️' },
-        { name: 'Housing', type: 'expense', icon: '🏠' },
-        { name: 'Health', type: 'expense', icon: '🏥' },
-        { name: 'Entertainment', type: 'expense', icon: '🎬' },
-        { name: 'Utilities', type: 'expense', icon: '💡' },
-        { name: 'Education', type: 'expense', icon: '📚' },
-        { name: 'Other', type: 'expense', icon: '📄' },
-      ];
-
-      for (const cat of defaultCategories) {
-        await db.category.create({ data: cat });
-      }
+    // Seed default categories for the active ledger if it has none
+    const categoryCount = await db.category.count({ where: { ledgerId: auth.lid } });
+    if (categoryCount === 0) {
+      await seedDefaultCategories(auth.lid);
     }
 
     return NextResponse.json({ success: true, message: 'Initialized successfully' });
@@ -45,4 +26,12 @@ export async function POST() {
     console.error('Error initializing data:', error);
     return NextResponse.json({ error: 'Failed to initialize data' }, { status: 500 });
   }
+}
+
+export async function POST(request: NextRequest) {
+  return initialize(request);
+}
+
+export async function GET(request: NextRequest) {
+  return initialize(request);
 }
