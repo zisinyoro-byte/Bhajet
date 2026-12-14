@@ -20,6 +20,12 @@ import crypto from 'crypto';
  */
 
 const LEGACY_EMAIL = 'legacy-owner@local';
+// Deterministic ids for the legacy ledger + membership: concurrent serverless
+// instances racing the migration insert rows with the SAME id, so the primary
+// key collision keeps exactly one row instead of duplicating them (random ids
+// previously produced two "Personal" ledgers under the legacy owner).
+const LEGACY_LEDGER_ID = 'legacy-personal-ledger';
+const LEGACY_MEMBER_ID = 'legacy-personal-membership';
 
 let migrationPromise: Promise<void> | null = null;
 
@@ -56,6 +62,10 @@ async function scalar(sql: string): Promise<string | null> {
 
 async function runMigration(): Promise<void> {
   console.log('[migrate] ensuring multi-user schema...');
+
+  // Captured BEFORE creating the auth tables below: whether the User table
+  // already existed from a previous run/deployment.
+  const userTableExisted = (await scalar(`SELECT to_regclass('"User"')::text`)) !== null;
 
   // 1. New auth tables -------------------------------------------------------
   await exec('create User table', `
@@ -105,42 +115,51 @@ async function runMigration(): Promise<void> {
   }
 
   // 3. Legacy owner + personal ledger + backfill ------------------------------
-  const legacyId = await scalar(`SELECT "id" FROM "User" WHERE "email" = '${LEGACY_EMAIL}' LIMIT 1`)
-    ?? await (async () => {
-      await exec('legacy user insert', `
-        INSERT INTO "User" ("id", "email", "name", "passwordHash")
-        SELECT '${id()}', '${LEGACY_EMAIL}', 'Owner', NULL
-        WHERE NOT EXISTS (SELECT 1 FROM "User" WHERE "email" = '${LEGACY_EMAIL}')`);
-      return scalar(`SELECT "id" FROM "User" WHERE "email" = '${LEGACY_EMAIL}' LIMIT 1`);
-    })();
+  // Skipped entirely when the legacy owner was already claimed by a
+  // registered user (its email changed): re-creating it would only produce
+  // duplicate "Personal" ledgers on every boot - and, with the deterministic
+  // ids below, a hard primary-key collision that aborts the migration.
+  const legacyUserExists = await scalar(`SELECT "id" FROM "User" WHERE "email" = '${LEGACY_EMAIL}' LIMIT 1`);
+  const legacyClaimed = userTableExisted && !legacyUserExists;
 
-  if (!legacyId) throw new Error('[migrate] could not establish legacy owner user');
+  if (!legacyClaimed) {
+    const legacyId = await scalar(`SELECT "id" FROM "User" WHERE "email" = '${LEGACY_EMAIL}' LIMIT 1`)
+      ?? await (async () => {
+        await exec('legacy user insert', `
+          INSERT INTO "User" ("id", "email", "name", "passwordHash")
+          SELECT '${id()}', '${LEGACY_EMAIL}', 'Owner', NULL
+          WHERE NOT EXISTS (SELECT 1 FROM "User" WHERE "email" = '${LEGACY_EMAIL}')`);
+        return scalar(`SELECT "id" FROM "User" WHERE "email" = '${LEGACY_EMAIL}' LIMIT 1`);
+      })();
 
-  const legacyLedgerId = await scalar(`SELECT "id" FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal' LIMIT 1`)
-    ?? await (async () => {
-      await exec('legacy ledger insert', `
-        INSERT INTO "Ledger" ("id", "name", "type", "ownerId")
-        SELECT '${id()}', 'Personal', 'personal', '${legacyId}'
-        WHERE NOT EXISTS (SELECT 1 FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal')`);
-      return scalar(`SELECT "id" FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal' LIMIT 1`);
-    })();
+    if (!legacyId) throw new Error('[migrate] could not establish legacy owner user');
 
-  if (!legacyLedgerId) throw new Error('[migrate] could not establish legacy personal ledger');
+    const legacyLedgerId = await scalar(`SELECT "id" FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal' LIMIT 1`)
+      ?? await (async () => {
+        await exec('legacy ledger insert', `
+          INSERT INTO "Ledger" ("id", "name", "type", "ownerId")
+          SELECT '${LEGACY_LEDGER_ID}', 'Personal', 'personal', '${legacyId}'
+          WHERE NOT EXISTS (SELECT 1 FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal')`);
+        return scalar(`SELECT "id" FROM "Ledger" WHERE "ownerId" = '${legacyId}' AND "type" = 'personal' LIMIT 1`);
+      })();
 
-  // Membership for the legacy owner (registering later adopts this ledger)
-  await exec('legacy membership insert', `
-    INSERT INTO "LedgerMember" ("id", "ledgerId", "userId", "role")
-    SELECT '${id()}', '${legacyLedgerId}', '${legacyId}', 'owner'
-    WHERE NOT EXISTS (
-      SELECT 1 FROM "LedgerMember"
-      WHERE "ledgerId" = '${legacyLedgerId}' AND "userId" = '${legacyId}'
-    )`);
+    if (!legacyLedgerId) throw new Error('[migrate] could not establish legacy personal ledger');
 
-  for (const t of ledgerTables) {
-    await exec(`${t} backfill`, `UPDATE "${t}" SET "ledgerId" = '${legacyLedgerId}' WHERE "ledgerId" IS NULL`);
-  }
-  for (const t of userTables) {
-    await exec(`${t} backfill`, `UPDATE "${t}" SET "userId" = '${legacyId}' WHERE "userId" IS NULL`);
+    // Membership for the legacy owner (registering later adopts this ledger)
+    await exec('legacy membership insert', `
+      INSERT INTO "LedgerMember" ("id", "ledgerId", "userId", "role")
+      SELECT '${LEGACY_MEMBER_ID}', '${legacyLedgerId}', '${legacyId}', 'owner'
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "LedgerMember"
+        WHERE "ledgerId" = '${legacyLedgerId}' AND "userId" = '${legacyId}'
+      )`);
+
+    for (const t of ledgerTables) {
+      await exec(`${t} backfill`, `UPDATE "${t}" SET "ledgerId" = '${legacyLedgerId}' WHERE "ledgerId" IS NULL`);
+    }
+    for (const t of userTables) {
+      await exec(`${t} backfill`, `UPDATE "${t}" SET "userId" = '${legacyId}' WHERE "userId" IS NULL`);
+    }
   }
 
   // 4. NOT NULL now that every row has an owner -------------------------------
