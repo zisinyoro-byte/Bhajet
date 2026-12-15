@@ -4,6 +4,7 @@ import {
   requireAuth, unauthorized, signSession, SESSION_COOKIE, sessionCookieOptions,
   seedDefaultCategories, generateInviteCode,
 } from '@/lib/auth';
+import { guard } from '@/lib/rate-limit';
 
 /**
  * Household ledger management:
@@ -46,6 +47,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'join') {
+      // Invite-code guessing protection: 10 join attempts per user per 10
+      // minutes (local dev and the e2e suite are exempt).
+      const limited = await guard(request, `join:${auth.uid}`, 10, 600);
+      if (limited) return limited;
+
       const code = String(body.code || '').trim().toUpperCase();
       if (!code) {
         return NextResponse.json({ error: 'Invite code is required' }, { status: 400 });

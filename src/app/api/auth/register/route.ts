@@ -5,11 +5,17 @@ import {
   hashPassword, signSession, SESSION_COOKIE, sessionCookieOptions,
   createUserWithPersonalLedger, DEFAULT_CATEGORIES,
 } from '@/lib/auth';
+import { guard } from '@/lib/rate-limit';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: NextRequest) {
   try {
+    // Account-creation spam protection: 6 registrations per IP per 10
+    // minutes (local dev and the e2e suite are exempt).
+    const limited = await guard(request, 'register', 6, 600);
+    if (limited) return limited;
+
     await ensureDb();
     const body = await request.json();
     const email = String(body.email || '').trim().toLowerCase();
@@ -19,8 +25,8 @@ export async function POST(request: NextRequest) {
     if (!EMAIL_RE.test(email)) {
       return NextResponse.json({ error: 'Please enter a valid email address' }, { status: 400 });
     }
-    if (password.length < 6) {
-      return NextResponse.json({ error: 'Password must be at least 6 characters' }, { status: 400 });
+    if (password.length < 8) {
+      return NextResponse.json({ error: 'Password must be at least 8 characters' }, { status: 400 });
     }
 
     const passwordHash = await hashPassword(password);

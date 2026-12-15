@@ -31,9 +31,22 @@ function getSecret(): Uint8Array {
   // stable across serverless instances and never leaves the server.
   const raw = process.env.AUTH_SECRET
     || `bhajet-session::${process.env.DATABASE_URL || 'local-dev'}`;
+  if (!process.env.AUTH_SECRET) {
+    // Deriving the signing key from the database URL is safe as long as the
+    // URL stays secret, but a dedicated random secret is strictly better:
+    // set AUTH_SECRET in the hosting dashboard (one-time, no code change).
+    warnMissingAuthSecret();
+  }
   return new TextEncoder().encode(
     crypto.createHash('sha256').update(raw).digest('hex')
   );
+}
+
+let warnedMissingSecret = false;
+function warnMissingAuthSecret() {
+  if (warnedMissingSecret) return;
+  warnedMissingSecret = true;
+  console.warn('[auth] AUTH_SECRET is not set — the session key is derived from DATABASE_URL. Set a dedicated random AUTH_SECRET for defense in depth.');
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -179,5 +192,8 @@ export async function createUserWithPersonalLedger(
 }
 
 export function generateInviteCode(): string {
-  return crypto.randomBytes(4).toString('hex').toUpperCase(); // 8 chars, e.g. "A1B2C3D4"
+  // 16 hex chars = 64 bits of entropy. With the join endpoint rate-limited,
+  // guessing a valid code is practically impossible (the old 8-char / 32-bit
+  // codes were brute-forceable in principle).
+  return crypto.randomBytes(8).toString('hex').toUpperCase();
 }

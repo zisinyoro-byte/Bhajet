@@ -27,6 +27,15 @@ model User {
   achievements Achievement[]
 }
 
+// Fixed-window rate limiting counters, created and managed by
+// src/lib/rate-limit.ts via raw SQL (atomic upsert per attempt). Declared
+// here so `prisma db push` never drops the table.
+model RateLimit {
+  key         String   @id
+  count       Int
+  windowStart DateTime @default(now())
+}
+
 // A ledger is a set of books: each user gets a personal ledger automatically,
 // and users can create or join household ledgers shared with other members.
 model Ledger {

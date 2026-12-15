@@ -106,7 +106,7 @@ export function AuthGate({ onAuthed }: AuthGateProps) {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={mode === 'register' ? 'At least 6 characters' : 'Your password'}
+              placeholder={mode === 'register' ? 'At least 8 characters' : 'Your password'}
               autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               className="w-full p-3 rounded-xl bg-muted border outline-none focus:ring-2 focus:ring-blue-500"
             />

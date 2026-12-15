@@ -4,9 +4,15 @@ import { ensureDb } from '@/lib/migrate';
 import {
   verifyPassword, signSession, SESSION_COOKIE, sessionCookieOptions,
 } from '@/lib/auth';
+import { guard } from '@/lib/rate-limit';
 
 export async function POST(request: NextRequest) {
   try {
+    // Brute-force protection: 8 attempts per IP per 10 minutes (local dev
+    // and the e2e suite are exempt — they have no proxy-set client IP).
+    const limited = await guard(request, 'login', 8, 600);
+    if (limited) return limited;
+
     await ensureDb();
     const body = await request.json();
     const email = String(body.email || '').trim().toLowerCase();
