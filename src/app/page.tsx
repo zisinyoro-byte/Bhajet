@@ -668,8 +668,12 @@ export default function BudgetApp() {
       // Even if the request fails, clear local state below.
     }
     await clearAllOfflineData().catch(() => undefined);
-    // Refetch everything without a session: /api/auth/me turns null (shows
-    // the sign-in screen) and the other queries drop their stale data.
+    // Switch to the sign-in screen SYNCHRONOUSLY (no refetch needed), drop
+    // all other cached data so another account on this device can never see
+    // it, then refetch: me turns null on 401 and stays null, the rest
+    // reload without a session.
+    queryClient.setQueryData(['me'], null);
+    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'me' });
     queryClient.invalidateQueries();
     showToast('Logged out successfully');
   }, [queryClient, showToast]);
