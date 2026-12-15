@@ -25,7 +25,20 @@ let tableReady: Promise<void> | null = null;
 
 function ensureTable(): Promise<void> {
   if (!tableReady) {
-    tableReady = db.$executeRawUnsafe(WINDOW_TABLE_SQL).catch((err) => {
+    tableReady = (async () => {
+      // Several serverless instances can run this CREATE TABLE on the very
+      // first requests at the same time; IF NOT EXISTS protects the table
+      // itself but Postgres can still raise a catalog race error, so retry.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await db.$executeRawUnsafe(WINDOW_TABLE_SQL);
+          return;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+          await new Promise((r) => setTimeout(r, 250 * attempt));
+        }
+      }
+    })().catch((err) => {
       tableReady = null; // allow a later request to retry
       throw err;
     });
