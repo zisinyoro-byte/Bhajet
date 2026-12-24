@@ -209,6 +209,8 @@ export default function BudgetApp() {
   const [view, setView] = useState<string>('dashboard');
   const [txType, setTxType] = useState<'income' | 'expenditure'>('expenditure');
   const [editTx, setEditTx] = useState<Transaction | null>(null);
+  const [editBudget, setEditBudget] = useState<Budget | null>(null);
+  const [editGoal, setEditGoal] = useState<Goal | null>(null);
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expenditure'>('all');
   
   // Current period for budget tracking
@@ -456,7 +458,7 @@ export default function BudgetApp() {
   });
 
   const addBudget = useMutation({
-    mutationFn: (data: { category: string; month: string; limit: number }) =>
+    mutationFn: (data: { category: string; period: string; limit: number }) =>
       postData<Budget>('/api/budgets', data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['budgets'] });
@@ -464,6 +466,36 @@ export default function BudgetApp() {
       haptics.success();
       showToast('Budget saved');
       setBudgetForm({ category: '', limit: '' });
+    },
+  });
+
+  const updateBudget = useMutation({
+    mutationFn: (data: { id: string; category: string; period: string; limit: number }) =>
+      putData<Budget>(`/api/budgets/${data.id}`, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['budgets'] });
+      queryClient.invalidateQueries({ queryKey: ['summary'] });
+      haptics.success();
+      showToast('Budget updated');
+      setEditBudget(null);
+      setBudgetForm({ category: '', limit: '' });
+    },
+    onError: () => {
+      showToast('Could not update budget — check the category/period combination');
+    },
+  });
+
+  const deleteBudget = useMutation({
+    mutationFn: (id: string) => deleteData(`/api/budgets/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['budgets'] });
+      queryClient.invalidateQueries({ queryKey: ['summary'] });
+      haptics.delete();
+      showToast('Budget deleted');
+      if (editBudget) {
+        setEditBudget(null);
+        setBudgetForm({ category: '', limit: '' });
+      }
     },
   });
 
@@ -505,6 +537,27 @@ export default function BudgetApp() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['goals'] });
       showToast('Goal deleted');
+      if (editGoal) {
+        setEditGoal(null);
+        setGoalForm({ name: '', target: '' });
+      }
+    },
+  });
+
+  const updateGoal = useMutation({
+    mutationFn: (data: { id: string; name: string; target: number }) =>
+      putData<Goal>(`/api/goals/${data.id}`, data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['goals'] });
+      queryClient.invalidateQueries({ queryKey: ['summary'] });
+      haptics.success();
+      showToast('Goal updated');
+      setEditGoal(null);
+      setGoalForm({ name: '', target: '' });
+      setShowModal(null);
+    },
+    onError: () => {
+      showToast('Could not update goal');
     },
   });
 
@@ -840,6 +893,24 @@ export default function BudgetApp() {
     setView('add');
   }, []);
 
+  // Prefill the inline budget form with an existing budget for editing.
+  const handleEditBudget = useCallback((b: Budget) => {
+    setEditBudget(b);
+    setBudgetForm({ category: b.category, limit: b.limit.toString() });
+  }, []);
+
+  const handleCancelBudgetEdit = useCallback(() => {
+    setEditBudget(null);
+    setBudgetForm({ category: '', limit: '' });
+  }, []);
+
+  // Open the goal modal in edit mode, prefilled with the goal's values.
+  const handleEditGoal = useCallback((g: Goal) => {
+    setEditGoal(g);
+    setGoalForm({ name: g.name, target: g.target.toString() });
+    setShowModal('goal');
+  }, []);
+
   const handleSaveTx = useCallback(() => {
     if (!txForm.amount || parseFloat(txForm.amount) <= 0) {
       showToast('Please enter a valid amount');
@@ -1146,8 +1217,22 @@ export default function BudgetApp() {
                     const isOver = spent > b.limit;
                     return (
                       <div key={b.id} className="mb-4 last:mb-0">
-                        <div className="flex justify-between text-sm mb-1">
-                          <span>{escapeHtml(b.category)}</span>
+                        <div className="flex items-center gap-2 text-sm mb-1">
+                          <span className="flex-1 truncate">{escapeHtml(b.category)}</span>
+                          <button
+                            onClick={() => handleEditBudget(b)}
+                            className="text-muted-foreground hover:text-blue-500"
+                            aria-label={`Edit ${b.category} budget`}
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            onClick={() => deleteBudget.mutate(b.id)}
+                            className="text-muted-foreground hover:text-red-500"
+                            aria-label={`Delete ${b.category} budget`}
+                          >
+                            🗑️
+                          </button>
                           <span>{formatCurrency(spent, false)} / {formatCurrency(b.limit, false)}</span>
                         </div>
                         <div className="h-2.5 bg-muted rounded-full overflow-hidden">
@@ -1412,8 +1497,22 @@ export default function BudgetApp() {
                     const isOver = spent > b.limit;
                     return (
                       <div key={b.id} className="mb-4 last:mb-0">
-                        <div className="flex justify-between text-sm mb-1">
-                          <span>{escapeHtml(b.category)}</span>
+                        <div className="flex items-center gap-2 text-sm mb-1">
+                          <span className="flex-1 truncate">{escapeHtml(b.category)}</span>
+                          <button
+                            onClick={() => handleEditBudget(b)}
+                            className="text-muted-foreground hover:text-blue-500"
+                            aria-label={`Edit ${b.category} budget`}
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            onClick={() => deleteBudget.mutate(b.id)}
+                            className="text-muted-foreground hover:text-red-500"
+                            aria-label={`Delete ${b.category} budget`}
+                          >
+                            🗑️
+                          </button>
                           <span>{formatCurrency(spent, false)} / {formatCurrency(b.limit, false)}</span>
                         </div>
                         <div className="h-2.5 bg-muted rounded-full overflow-hidden">
@@ -1510,7 +1609,7 @@ export default function BudgetApp() {
               </div>
 
               <div className="bg-card rounded-2xl p-4 border shadow-sm">
-                <h3 className="font-semibold mb-3">Set Budget for Period {currentPeriod.id}</h3>
+                <h3 className="font-semibold mb-3">{editBudget ? `Edit Budget — ${escapeHtml(editBudget.category)}` : `Set Budget for Period ${currentPeriod.id}`}</h3>
                 <div className="space-y-3">
                   <div>
                     <label className="text-xs text-muted-foreground mb-1 block">Category</label>
@@ -1536,13 +1635,22 @@ export default function BudgetApp() {
                   <button
                     onClick={() => {
                       if (budgetForm.category && budgetForm.limit) {
-                        addBudget.mutate({ category: budgetForm.category, period: currentPeriod.key, limit: parseFloat(budgetForm.limit) });
+                        if (editBudget) {
+                          updateBudget.mutate({ id: editBudget.id, category: budgetForm.category, period: editBudget.period, limit: parseFloat(budgetForm.limit) });
+                        } else {
+                          addBudget.mutate({ category: budgetForm.category, period: currentPeriod.key, limit: parseFloat(budgetForm.limit) });
+                        }
                       }
                     }}
                     className="w-full bg-blue-600 text-white py-3 rounded-xl font-semibold hover:bg-blue-700 transition-colors"
                   >
-                    Save Budget
+                    {editBudget ? 'Update Budget' : 'Save Budget'}
                   </button>
+                  {editBudget && (
+                    <button onClick={handleCancelBudgetEdit} className="w-full text-muted-foreground">
+                      Cancel edit
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1553,7 +1661,14 @@ export default function BudgetApp() {
             <div className="animate-fadeIn">
               <div className="flex justify-between items-center mb-3">
                 <h2 className="text-lg font-bold">🎯 Savings Goals</h2>
-                <button onClick={() => setShowModal('goal')} className="bg-purple-600 text-white px-4 py-2 rounded-lg text-sm font-semibold">
+                <button
+                  onClick={() => {
+                    setEditGoal(null);
+                    setGoalForm({ name: '', target: '' });
+                    setShowModal('goal');
+                  }}
+                  className="bg-purple-600 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                >
                   + New
                 </button>
               </div>
@@ -1592,6 +1707,12 @@ export default function BudgetApp() {
                         <div className="flex justify-between items-center mb-2">
                           <div className="font-semibold">{escapeHtml(g.name)}</div>
                           <div className="flex gap-2">
+                            <button
+                              onClick={() => handleEditGoal(g)}
+                              className="text-blue-600 font-semibold text-sm"
+                            >
+                              Edit
+                            </button>
                             <button
                               onClick={() => {
                                 const amount = prompt('Amount to withdraw:');
@@ -2757,7 +2878,7 @@ export default function BudgetApp() {
 
               {showModal === 'goal' && (
                 <>
-                  <h3 className="font-bold text-lg mb-4">New Goal</h3>
+                  <h3 className="font-bold text-lg mb-4">{editGoal ? 'Edit Goal' : 'New Goal'}</h3>
                   <div className="space-y-3">
                     <input
                       type="text"
@@ -2776,14 +2897,27 @@ export default function BudgetApp() {
                     <button
                       onClick={() => {
                         if (goalForm.name && goalForm.target) {
-                          addGoal.mutate({ name: goalForm.name, target: parseFloat(goalForm.target) });
+                          if (editGoal) {
+                            updateGoal.mutate({ id: editGoal.id, name: goalForm.name, target: parseFloat(goalForm.target) });
+                          } else {
+                            addGoal.mutate({ name: goalForm.name, target: parseFloat(goalForm.target) });
+                          }
                         }
                       }}
                       className="w-full bg-purple-600 text-white py-3 rounded-xl font-semibold"
                     >
-                      Create
+                      {editGoal ? 'Update Goal' : 'Create'}
                     </button>
-                    <button onClick={() => setShowModal(null)} className="w-full text-muted-foreground">Cancel</button>
+                    <button
+                      onClick={() => {
+                        setEditGoal(null);
+                        setGoalForm({ name: '', target: '' });
+                        setShowModal(null);
+                      }}
+                      className="w-full text-muted-foreground"
+                    >
+                      {editGoal ? 'Cancel edit' : 'Cancel'}
+                    </button>
                   </div>
                 </>
               )}

@@ -49,16 +49,41 @@ export async function PUT(
 
     const updateData: { name?: string; target?: number; current?: number } = {};
 
-    if (name) updateData.name = name;
-    if (target !== undefined) updateData.target = parseFloat(target);
-    if (current !== undefined) updateData.current = parseFloat(current);
+    if (name !== undefined) {
+      const nextName = String(name).trim();
+      if (!nextName) {
+        return NextResponse.json({ error: 'Goal name cannot be empty' }, { status: 400 });
+      }
+      updateData.name = nextName;
+    }
+    if (target !== undefined) {
+      const nextTarget = parseFloat(target);
+      if (!Number.isFinite(nextTarget) || nextTarget <= 0) {
+        return NextResponse.json({ error: 'Target must be a positive number' }, { status: 400 });
+      }
+      updateData.target = nextTarget;
+    }
+    if (current !== undefined) {
+      const nextCurrent = parseFloat(current);
+      if (!Number.isFinite(nextCurrent) || nextCurrent < 0) {
+        return NextResponse.json({ error: 'Current amount cannot be negative' }, { status: 400 });
+      }
+      updateData.current = nextCurrent;
+    }
     if (deposit !== undefined) {
+      const depositAmount = parseFloat(deposit);
+      if (!Number.isFinite(depositAmount) || depositAmount <= 0) {
+        return NextResponse.json({ error: 'Deposit must be a positive number' }, { status: 400 });
+      }
       // Add funds to savings
-      updateData.current = existing.current + parseFloat(deposit);
+      updateData.current = existing.current + depositAmount;
     }
     if (withdraw !== undefined) {
-      // Withdraw funds from savings (cannot go below 0)
       const withdrawAmount = parseFloat(withdraw);
+      if (!Number.isFinite(withdrawAmount) || withdrawAmount <= 0) {
+        return NextResponse.json({ error: 'Withdrawal must be a positive number' }, { status: 400 });
+      }
+      // Withdraw funds from savings (cannot go below 0)
       updateData.current = Math.max(0, existing.current - withdrawAmount);
     }
 
